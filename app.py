@@ -16,30 +16,48 @@ class Recipe(db.Model):
     is_vegan = db.Column(db.Boolean, nullable=False, default=False)
     created_at = db.Column(db.DateTime(timezone=True), server_default=func.now())
 
-@app.before_request
-def init_db():
-    db.create_all()
+def validate_recipe_form(form):
+    """
+    Validate recipe form data.
+    Returns (name, minutes, is_vegan, has_errors) tuple.
+    """
+    name = (form.get("name") or "").strip()
+    minutes_raw = (form.get("minutes") or "0").strip()
+    is_vegan = bool(form.get("is_vegan"))
+    
+    errors = False
+    minutes = 0  # default fallback
+    
+    if not name:
+        flash("Name is required.")
+        errors = True
+    
+    try:
+        minutes = int(minutes_raw)
+        if minutes < 0:
+            flash("Minutes cannot be negative.")
+            errors = True
+    except ValueError:
+        flash("Minutes must be an integer.")
+        errors = True
+    
+    return name, minutes, is_vegan, errors
 
 @app.route("/", methods=["GET", "POST"])
 def index():
     if request.method == "POST":
-        name = (request.form.get("name") or "").strip()
-        minutes_raw = (request.form.get("minutes") or "0").strip()
-        is_vegan = bool(request.form.get("is_vegan"))
+        name, minutes, is_vegan, has_errors = validate_recipe_form(request.form)
 
-        errors = False
-        if not name:
-            flash("Name is required."); errors = True
-        try:
-            minutes = int(minutes_raw)
-        except ValueError:
-            flash("Minutes must be an integer."); errors = True
-
-        if not errors:
-            db.session.add(Recipe(name=name, minutes=minutes, is_vegan=is_vegan))
-            db.session.commit()
-            flash("Recipe created!")
-            return redirect(url_for("index"))
+        if not has_errors:
+            try:
+                db.session.add(Recipe(name=name, minutes=minutes, is_vegan=is_vegan))
+                db.session.commit()
+                flash("Recipe created!")
+                return redirect(url_for("index"))
+            except Exception as e:
+                db.session.rollback()
+                flash(f"Error saving recipe: {str(e)}")
+                app.logger.error(f"Database error: {e}")
 
     recipes = Recipe.query.order_by(Recipe.created_at.desc()).all()
     return render_template("index.html", recipes=recipes)
@@ -48,35 +66,37 @@ def index():
 def update(id):
     r = Recipe.query.get_or_404(id)
     if request.method == "POST":
-        name = (request.form.get("name") or "").strip()
-        minutes_raw = (request.form.get("minutes") or "0").strip()
-        is_vegan = bool(request.form.get("is_vegan"))
+        name, minutes, is_vegan, has_errors = validate_recipe_form(request.form)
 
-        errors = False
-        if not name:
-            flash("Name is required."); errors = True
-        try:
-            minutes = int(minutes_raw)
-        except ValueError:
-            flash("Minutes must be an integer."); errors = True
-
-        if not errors:
-            r.name = name
-            r.minutes = minutes
-            r.is_vegan = is_vegan
-            db.session.commit()
-            flash("Recipe updated.")
-            return redirect(url_for("index"))
+        if not has_errors:
+            try:
+                r.name = name
+                r.minutes = minutes
+                r.is_vegan = is_vegan
+                db.session.commit()
+                flash("Recipe updated.")
+                return redirect(url_for("index"))
+            except Exception as e:
+                db.session.rollback()
+                flash(f"Error updating recipe: {str(e)}")
+                app.logger.error(f"Database error: {e}")
 
     return render_template("edit.html", r=r)
 
 @app.route("/delete/<int:id>", methods=["POST"])
 def delete(id):
     r = Recipe.query.get_or_404(id)
-    db.session.delete(r)
-    db.session.commit()
-    flash("Recipe deleted.")
+    try:
+        db.session.delete(r)
+        db.session.commit()
+        flash("Recipe deleted.")
+    except Exception as e:
+        db.session.rollback()
+        flash(f"Error deleting recipe: {str(e)}")
+        app.logger.error(f"Database error: {e}")
     return redirect(url_for("index"))
 
 if __name__ == "__main__":
+    with app.app_context():
+        db.create_all()
     app.run(debug=True)
